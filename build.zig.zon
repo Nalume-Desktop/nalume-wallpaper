@@ -1,0 +1,17 @@
+.{
+    .name = .nalume_wallpaper,
+    .version = "0.1.0",
+    .fingerprint = 0xe3b4853a05e7d077,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .dvui = .{ .path = "../dvui" },
+        .views = .{ .path = "../views" },
+        .nalume_ui = .{ .path = "../nalume-ui" },
+        .nalume_host = .{ .path = "../nalume-host" },
+        .file_operations = .{ .path = "../file-operations" },
+        .system_icons = .{ .path = "../system-icons" },
+        .system_fonts = .{ .path = "../system-fonts" },
+        .libdbus = .{ .path = "../libdbus" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
