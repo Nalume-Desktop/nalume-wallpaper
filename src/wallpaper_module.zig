@@ -50,6 +50,7 @@ pub const WallpaperModule = struct {
     pending_next: bool = false,
     pending_prev: bool = false,
     slots_registered: bool = false,
+    embedded_settings_active: bool = false,
 
     pub fn create(
         gpa: std.mem.Allocator,
@@ -164,9 +165,22 @@ pub const WallpaperModule = struct {
             .on_click = onDeskSettingsClick,
             .open_popup = onOpenSettingsPopup,
         };
+        const settings_page: abi.SlotItem = .{
+            .id = "wallpaper",
+            .slot = "settings.pages",
+            .label = "壁纸",
+            .icon = "image",
+            .tooltip = "配置桌面壁纸、轮播与切换动效",
+            .order = 20,
+            .enabled = true,
+            .user_data = self,
+            .on_click = onSettingsPageActivate,
+            .render_inline = onSettingsPageRenderInline,
+        };
         _ = abi.RuntimeC.nalume_runtime_slot_register(&bar_item);
         _ = abi.RuntimeC.nalume_runtime_slot_register(&desk_next);
         _ = abi.RuntimeC.nalume_runtime_slot_register(&desk_settings);
+        _ = abi.RuntimeC.nalume_runtime_slot_register(&settings_page);
         self.slots_registered = true;
     }
 
@@ -175,6 +189,7 @@ pub const WallpaperModule = struct {
         _ = abi.RuntimeC.nalume_runtime_slot_unregister("wallpaper.switcher");
         _ = abi.RuntimeC.nalume_runtime_slot_unregister("wallpaper.next");
         _ = abi.RuntimeC.nalume_runtime_slot_unregister("wallpaper.settings");
+        _ = abi.RuntimeC.nalume_runtime_slot_unregister("wallpaper");
         self.slots_registered = false;
     }
 
@@ -211,7 +226,84 @@ pub const WallpaperModule = struct {
         self.waker.wake();
     }
 
+    fn onSettingsPageActivate(raw: ?*anyopaque, button: abi.SlotClickButton, anchor: abi.SlotAnchor) callconv(.c) void {
+        _ = button;
+        _ = anchor;
+        const self: *WallpaperModule = @ptrCast(@alignCast(raw orelse return));
+        const sc = self.settings_controller orelse return;
+        const wc = self.controller orelse return;
+        if (!sc.visible) {
+            sc.open(wc.config) catch |err| {
+                std.log.warn("wallpaper embedded settings open: {s}", .{@errorName(err)});
+                return;
+            };
+        }
+        self.embedded_settings_active = true;
+        abi.RuntimeC.nalume_runtime_request_settings_redraw();
+        self.waker.wake();
+    }
+
+    fn onSettingsPageRenderInline(raw: ?*anyopaque, dvui_window: ?*anyopaque) callconv(.c) bool {
+        const self: *WallpaperModule = @ptrCast(@alignCast(raw orelse return false));
+        const win: *dvui.Window = @ptrCast(@alignCast(dvui_window orelse return false));
+        const sc = self.settings_controller orelse return false;
+        const wc = self.controller orelse return false;
+
+        const prev_win = dvui.current_window;
+        dvui.current_window = win;
+        defer dvui.current_window = prev_win;
+
+        if (!sc.visible) {
+            sc.open(wc.config) catch |err| {
+                std.log.warn("wallpaper embedded settings open: {s}", .{@errorName(err)});
+                return false;
+            };
+        }
+        self.embedded_settings_active = true;
+
+        const pane_rect = dvui.parentGet().data().contentRect();
+        const now_ms = Clock.nowMs(self.io);
+        const screen = wc.screen_size;
+        var preview_ctx: PreviewContext = .{
+            .module = self,
+            .runtime = sc.preview orelse undefined,
+            .screen = .{ .w = screen.w, .h = screen.h },
+        };
+        const preview_surface: ?WallpaperUI.Preview = if (sc.preview != null) .{ .ctx = &preview_ctx, .paint = PreviewContext.paint } else null;
+        var theme_cfg = self.theme_config;
+        theme_cfg.opacity = 100;
+        theme_cfg.background_opacity = 100;
+        theme_cfg.surface_opacity = 100;
+        theme_cfg.foreground_opacity = 100;
+        const model_value = sc.viewModel(theme_cfg, self.reduced_motion, pane_rect.w, pane_rect.h, now_ms, preview_surface);
+        HostFonts.applyTheme();
+        const rendered = WallpaperUI.render(&sc.state, model_value);
+        HostFonts.applyTheme();
+        const result = if (sc.confirm_discard) blk: {
+            if (WallpaperUI.discardConfirmation()) |decision| sc.acceptDiscardDecision(decision);
+            break :blk WallpaperUI.Result{};
+        } else rendered;
+
+        sc.consume(result, now_ms);
+        if (result.previous or result.next or result.toggle_pause) self.redrawView(self.wallpaper_view);
+        if (sc.takeCloseRequest()) {
+            // In embedded mode, cancelling resets the draft instead of destroying the host Settings window.
+            sc.state = WallpaperUI.State.init(wc.config);
+            abi.RuntimeC.nalume_runtime_request_settings_redraw();
+            self.waker.wake();
+        } else if (result.config_changed or result.choose_image or result.choose_folder or result.previous or result.next or result.toggle_pause or result.preview_effect != null or result.apply or result.cancel or result.reload) {
+            abi.RuntimeC.nalume_runtime_request_settings_redraw();
+            self.waker.wake();
+        }
+        return true;
+    }
+
     pub fn openSettings(self: *WallpaperModule) !void {
+        if (abi.RuntimeC.nalume_runtime_has_settings_host()) {
+            _ = abi.RuntimeC.nalume_runtime_request_open_settings("wallpaper");
+            self.waker.wake();
+            return;
+        }
         const sc = self.settings_controller orelse return;
         const wc = self.controller orelse return;
         if (self.settings_view) |view| {
@@ -300,11 +392,13 @@ pub const WallpaperModule = struct {
         if (self.settings_controller) |sc| {
             if (sc.poll(now_ms)) {
                 self.redrawView(self.settings_view);
+                if (self.embedded_settings_active) abi.RuntimeC.nalume_runtime_request_settings_redraw();
                 changed = true;
             }
             if (sc.takeApplied()) |config| {
                 if (self.controller) |wc| if (wc.update(config)) {
                     self.redrawView(self.wallpaper_view);
+                    if (self.embedded_settings_active) abi.RuntimeC.nalume_runtime_request_settings_redraw();
                     changed = true;
                 };
             }
@@ -400,8 +494,7 @@ const PluginWrapper = struct {
 };
 
 fn pluginInit(host: *const abi.HostApi, args_ptr: [*]const u8, args_len: usize) callconv(.c) ?*anyopaque {
-    _ = args_ptr;
-    _ = args_len;
+    const args = args_ptr[0..args_len];
     const manager_ptr = host.views_manager orelse return null;
     const manager: *utils.Manager = @ptrCast(@alignCast(manager_ptr));
     const gpa = std.heap.c_allocator;
@@ -421,8 +514,20 @@ fn pluginInit(host: *const abi.HostApi, args_ptr: [*]const u8, args_len: usize) 
         gpa.destroy(wrapper);
         return null;
     };
+    if (std.mem.indexOf(u8, args, "--settings") != null) {
+        wrapper.module.clock_pending_open_settings = true;
+    }
     _ = abi.RuntimeC.nalume_runtime_register_plugin(1);
     return wrapper;
+}
+
+fn pluginActivate(raw: *anyopaque, args_ptr: [*]const u8, args_len: usize) callconv(.c) void {
+    const wrapper: *PluginWrapper = @ptrCast(@alignCast(raw));
+    const args = args_ptr[0..args_len];
+    if (std.mem.indexOf(u8, args, "--settings") != null) {
+        wrapper.module.clock_pending_open_settings = true;
+        wrapper.module.waker.wake();
+    }
 }
 
 fn pluginPoll(raw: *anyopaque, now_ms: u64) callconv(.c) bool {
@@ -458,4 +563,5 @@ pub export const nalume_plugin_descriptor: abi.PluginDescriptor = .{
     .render = pluginRender,
     .next_deadline_ms = pluginNextDeadline,
     .deinit = pluginDeinit,
+    .activate = pluginActivate,
 };

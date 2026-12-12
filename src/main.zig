@@ -12,6 +12,7 @@ const WallpaperModule = @import("wallpaper_module.zig").WallpaperModule;
 
 const StandaloneCtx = struct {
     init: std.process.Init,
+    open_settings: bool = false,
 };
 
 fn runStandalone(ctx: StandaloneCtx) !void {
@@ -47,6 +48,7 @@ fn runStandalone(ctx: StandaloneCtx) !void {
 
     const module = try WallpaperModule.create(gpa, io, &manager, env);
     defer module.destroy();
+    if (ctx.open_settings) module.clock_pending_open_settings = true;
 
     while (module.wallpaper_view != null) {
         if (fonts.poll()) HostFonts.publish(fonts);
@@ -66,6 +68,7 @@ fn runStandalone(ctx: StandaloneCtx) !void {
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     var force_standalone = false;
+    var open_settings = false;
     var socket_override: ?[]const u8 = null;
     var plugin_override: ?[]const u8 = null;
 
@@ -75,6 +78,8 @@ pub fn main(init: std.process.Init) !void {
     while (args_it.next()) |arg| {
         if (std.mem.eql(u8, arg, "--standalone")) {
             force_standalone = true;
+        } else if (std.mem.eql(u8, arg, "--settings")) {
+            open_settings = true;
         } else if (std.mem.eql(u8, arg, "--socket")) {
             socket_override = args_it.next();
         } else if (std.mem.eql(u8, arg, "--plugin")) {
@@ -91,6 +96,7 @@ pub fn main(init: std.process.Init) !void {
     _ = try host_sdk.launcher.runDualMode(.{
         .socket_path = socket_path,
         .plugin_so_path = plugin_override orelse "libnalume_wallpaper.so",
+        .args = if (open_settings) "--settings" else "",
         .force_standalone = force_standalone,
-    }, StandaloneCtx{ .init = init }, runStandalone);
+    }, StandaloneCtx{ .init = init, .open_settings = open_settings }, runStandalone);
 }
