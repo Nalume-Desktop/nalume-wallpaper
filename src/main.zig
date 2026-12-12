@@ -95,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
 
     _ = try host_sdk.launcher.runDualMode(.{
         .socket_path = socket_path,
-        .plugin_so_path = plugin_override orelse "libnalume_wallpaper.so",
+        .plugin = plugin_override orelse "wallpaper",
         .args = if (open_settings) "--settings" else "",
         .force_standalone = force_standalone,
     }, StandaloneCtx{ .init = init, .open_settings = open_settings }, runStandalone);
